@@ -5,6 +5,7 @@ members = [
     "crates/arniko",
     # Networking
     "crates/exo-bliss-net",    # Arniko Crush capsule bindings
+    "crates/exo-noonoo-net",  # scheme-routing Loader for noonoo-net
     "crates/arniko-crush",
 ]
 
