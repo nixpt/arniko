@@ -10,18 +10,21 @@
 //! `noonoo-net` 0.20 is a one-shot, byte-buffer seam, so these are gone:
 //!
 //! - **No document id.** A request carries a `RequestId` and a URL string only,
-//!   so [`NetPolicy::allow_fetch`] takes the URL, not `(doc_id, url)`.
+//!   so [`NetPolicy::allow_fetch`] takes the parsed URL, not `(doc_id, url)`.
 //! - **No request method, headers or body.** Everything is a GET of a URL.
 //! - **No streaming.** The bliss `NetHandler` had `chunk` and `end`; a
 //!   `Completion` completes once with the whole body.
 //! - **No async runtime.** `Loader::start` is synchronous. The http handler
 //!   runs a blocking reqwest call on a thread per request instead of a tokio task.
 //! - **No http status or content type.** A non-2xx response is still a body.
-//! - **file: percent-decoding.** `noonoo_net::load` does not percent-decode a
-//!   file path (the bliss handler used `Url::to_file_path`, which did).
 //! - **`capsule:`.** The bliss handler needed an `exo_mesh` dependency that its
 //!   manifest never declared (the `capsule` feature was an empty placeholder),
 //!   so it is not ported.
+//!
+//! # Policy and normalisation
+//!
+//! Every request string is parsed by [`normalize`] first; the policy, the
+//! routing and the load all use that one URL.
 //!
 //! Where bliss silently dropped a failed request, a `Completion` is always
 //! completed with a [`LoadError`] (policy denial, unknown scheme, bad data).
@@ -29,23 +32,26 @@
 use std::sync::Arc;
 
 use noonoo_net::{Completion, LoadError, Loader, Request};
+use url::Url;
 
 #[cfg(feature = "http-fallback")]
 mod http;
 #[cfg(feature = "http-fallback")]
-pub use http::HttpSchemeHandler;
+pub use http::{HttpOptions, HttpSchemeHandler, redirect_policy};
 
 /// Decides whether a URL may be fetched.
 pub trait NetPolicy: Send + Sync + 'static {
-    /// `Ok(())` to allow, `Err(reason)` to deny.
-    fn allow_fetch(&self, url: &str) -> Result<(), String>;
+    /// `Ok(())` to allow, `Err(reason)` to deny. `url` is the parsed,
+    /// normalised URL the loader will actually fetch: scheme lowercased,
+    /// `.` and `..` resolved, a bare path turned into a `file:` URL.
+    fn allow_fetch(&self, url: &Url) -> Result<(), String>;
 }
 
 /// Allows every fetch.
 pub struct DefaultNetPolicy;
 
 impl NetPolicy for DefaultNetPolicy {
-    fn allow_fetch(&self, _url: &str) -> Result<(), String> {
+    fn allow_fetch(&self, _url: &Url) -> Result<(), String> {
         Ok(())
     }
 }
@@ -54,8 +60,9 @@ impl NetPolicy for DefaultNetPolicy {
 pub trait SchemeHandler: Send + Sync + 'static {
     /// The schemes this handler claims, lowercase and without the colon.
     fn schemes(&self) -> &[&str];
-    /// Start a request. Must complete (or drop) `completion` exactly once.
-    fn fetch(&self, request: Request, completion: Completion);
+    /// Start a request for `url`, the normalised URL the policy approved.
+    /// Must complete (or drop) `completion` exactly once.
+    fn fetch(&self, url: &Url, completion: Completion);
 }
 
 /// `data:` URLs, decoded by `noonoo_net::load`.
@@ -65,35 +72,98 @@ impl SchemeHandler for DataSchemeHandler {
     fn schemes(&self) -> &[&str] {
         &["data"]
     }
-    fn fetch(&self, request: Request, completion: Completion) {
-        completion.complete(noonoo_net::load(&request.url));
+    fn fetch(&self, url: &Url, completion: Completion) {
+        completion.complete(noonoo_net::load(url.as_str()));
     }
 }
 
-/// `file:` URLs, read by `noonoo_net::load`.
+/// `file:` URLs.
+///
+/// The path is taken from the already-normalised URL and percent-decoded
+/// segment by segment. A segment that decodes to `.`, `..`, or anything
+/// containing `/` or NUL is rejected, so an encoded `..` or `..%2f` cannot
+/// climb out of a directory the policy approved. A host other than empty or
+/// `localhost` is rejected. Symbolic links are followed (not checked).
 pub struct FileSchemeHandler;
 
 impl SchemeHandler for FileSchemeHandler {
     fn schemes(&self) -> &[&str] {
         &["file"]
     }
-    fn fetch(&self, request: Request, completion: Completion) {
-        completion.complete(noonoo_net::load(&request.url));
+    fn fetch(&self, url: &Url, completion: Completion) {
+        let result = file_path(url).and_then(|path| {
+            std::fs::read(&path).map_err(|e| LoadError::Io(format!("{}: {e}", path.display())))
+        });
+        completion.complete(result);
     }
 }
 
-/// The scheme of `url`, lowercased; `file` when the string has none (a bare path).
-fn scheme_of(url: &str) -> String {
-    match url.split_once(':') {
-        Some((scheme, _))
-            if scheme.starts_with(|c: char| c.is_ascii_alphabetic())
-                && scheme
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.')) =>
-        {
-            scheme.to_ascii_lowercase()
+fn file_path(url: &Url) -> Result<std::path::PathBuf, LoadError> {
+    match url.host_str() {
+        None | Some("") | Some("localhost") => {}
+        Some(host) => return Err(LoadError::BadData(format!("{url}: file host `{host}`"))),
+    }
+    let mut path = std::path::PathBuf::from("/");
+    for segment in url.path_segments().into_iter().flatten() {
+        let decoded = percent_decode(segment);
+        if decoded == b"." || decoded == b".." || decoded.iter().any(|&b| b == b'/' || b == 0) {
+            return Err(LoadError::BadData(format!("{url}: unsafe path segment")));
         }
-        _ => "file".to_owned(),
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStringExt;
+            path.push(std::ffi::OsString::from_vec(decoded));
+        }
+        #[cfg(not(unix))]
+        {
+            path.push(
+                String::from_utf8(decoded)
+                    .map_err(|_| LoadError::BadData(format!("{url}: path is not valid UTF-8")))?,
+            );
+        }
+    }
+    Ok(path)
+}
+
+fn percent_decode(input: &str) -> Vec<u8> {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(h), Some(l)) = (
+                (bytes[i + 1] as char).to_digit(16),
+                (bytes[i + 2] as char).to_digit(16),
+            )
+        {
+            out.push((h * 16 + l) as u8);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    out
+}
+
+/// Parse a request string into the URL that is policed, routed and loaded.
+///
+/// The scheme is lowercased and `.`/`..` (also percent-encoded) are resolved
+/// by the URL parser; surrounding whitespace is trimmed. A string with no
+/// scheme must be an absolute path and becomes a `file:` URL. Anything else
+/// is an error.
+pub fn normalize(raw: &str) -> Result<Url, LoadError> {
+    match Url::parse(raw) {
+        Ok(url) => Ok(url),
+        Err(url::ParseError::RelativeUrlWithoutBase) => {
+            let path = std::path::Path::new(raw.trim());
+            let url = Url::from_file_path(path)
+                .map_err(|()| LoadError::BadData(format!("{raw}: not a URL or absolute path")))?;
+            // Re-parse so dot segments in the bare path are resolved too.
+            Url::parse(url.as_str()).map_err(|e| LoadError::BadData(format!("{raw}: {e}")))
+        }
+        Err(e) => Err(LoadError::BadData(format!("{raw}: {e}"))),
     }
 }
 
@@ -121,20 +191,28 @@ impl ExoLoader {
 
 impl Loader for ExoLoader {
     fn start(&self, request: Request, completion: Completion) {
-        if let Err(reason) = self.policy.allow_fetch(&request.url) {
+        // Everything below uses this one normalised URL: what the policy
+        // checks is what the handler loads.
+        let url = match normalize(&request.url) {
+            Ok(url) => url,
+            Err(error) => return completion.complete(Err(error)),
+        };
+        if let Err(reason) = self.policy.allow_fetch(&url) {
             completion.complete(Err(LoadError::Io(format!(
-                "{}: denied by policy: {reason}",
-                request.url
+                "{url}: denied by policy: {reason}"
             ))));
             return;
         }
-        let scheme = scheme_of(&request.url);
-        if let Some(handler) = self.find_handler(&scheme) {
-            handler.fetch(request, completion);
+        if let Some(handler) = self.find_handler(url.scheme()) {
+            handler.fetch(&url, completion);
         } else if let Some(fallback) = &self.fallback {
+            let request = Request {
+                id: request.id,
+                url: url.to_string(),
+            };
             fallback.start(request, completion);
         } else {
-            completion.complete(Err(LoadError::UnsupportedScheme(scheme)));
+            completion.complete(Err(LoadError::UnsupportedScheme(url.scheme().to_owned())));
         }
     }
 }

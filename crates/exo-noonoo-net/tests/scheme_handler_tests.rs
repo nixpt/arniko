@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use exo_noonoo_net::{
     DataSchemeHandler, DefaultNetPolicy, ExoLoader, FileSchemeHandler, NetPolicy, SchemeHandler,
+    normalize,
 };
 use noonoo_net::{Completions, LoadError, Loader};
 
@@ -32,7 +33,7 @@ fn run(
 }
 
 fn via_handler(handler: &dyn SchemeHandler, url: &str) -> (Vec<(String, Vec<u8>)>, Vec<LoadError>) {
-    run(|r, c| handler.fetch(r, c), url)
+    run(|_, c| handler.fetch(&normalize(url).unwrap(), c), url)
 }
 
 fn via_loader(loader: &ExoLoader, url: &str) -> (Vec<(String, Vec<u8>)>, Vec<LoadError>) {
@@ -121,7 +122,7 @@ mod exo_loader_tests {
     fn test_exo_loader_policy_denial() {
         struct DenyAllPolicy;
         impl NetPolicy for DenyAllPolicy {
-            fn allow_fetch(&self, _url: &str) -> Result<(), String> {
+            fn allow_fetch(&self, _url: &url::Url) -> Result<(), String> {
                 Err("Access denied by test policy".to_string())
             }
         }

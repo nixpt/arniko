@@ -1,23 +1,82 @@
-//! http(s) handler (reqwest blocking client, one worker thread per request).
+//! http(s) handler: reqwest blocking client, one worker thread per request.
+//!
+//! Defaults: 30 s total timeout, 32 MiB response cap, at most 10 redirects,
+//! and the [`NetPolicy`] is consulted on every redirect hop.
 
-use noonoo_net::{Completion, LoadError, Request};
+use std::io::Read;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
-use crate::SchemeHandler;
+use noonoo_net::{Completion, LoadError};
+use url::Url;
+
+use crate::{DefaultNetPolicy, NetPolicy, SchemeHandler};
+
+/// Settings for [`HttpSchemeHandler`].
+#[derive(Clone)]
+pub struct HttpOptions {
+    /// Consulted for every redirect target (the first URL is checked by
+    /// `ExoLoader`'s own policy). Use the same policy for both.
+    pub policy: Arc<dyn NetPolicy>,
+    /// Largest response body accepted, in bytes. Default 32 MiB.
+    pub max_body_bytes: u64,
+    /// Total time allowed for a request. Default 30 s.
+    pub timeout: Duration,
+    /// Most redirects followed. Default 10.
+    pub max_redirects: usize,
+}
+
+impl Default for HttpOptions {
+    fn default() -> Self {
+        Self {
+            policy: Arc::new(DefaultNetPolicy),
+            max_body_bytes: 32 * 1024 * 1024,
+            timeout: Duration::from_secs(30),
+            max_redirects: 10,
+        }
+    }
+}
+
+/// A redirect policy that asks `policy` about every hop and gives up after
+/// `max_redirects`. Use it if you build your own reqwest client.
+pub fn redirect_policy(
+    policy: Arc<dyn NetPolicy>,
+    max_redirects: usize,
+) -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(move |attempt| {
+        if attempt.previous().len() >= max_redirects {
+            return attempt.error("too many redirects");
+        }
+        match policy.allow_fetch(attempt.url()) {
+            Ok(()) => attempt.follow(),
+            Err(reason) => attempt.error(format!("redirect denied by policy: {reason}")),
+        }
+    })
+}
 
 /// Handler for `http:` and `https:` URLs.
 pub struct HttpSchemeHandler {
     client: reqwest::blocking::Client,
+    max_body_bytes: u64,
 }
 
 impl HttpSchemeHandler {
-    /// A handler with a default client.
+    /// A handler with default [`HttpOptions`] (allow-all redirect policy).
     pub fn new() -> Self {
-        Self::with_client(reqwest::blocking::Client::new())
+        Self::with_options(HttpOptions::default())
     }
 
-    /// A handler using a caller-configured client.
-    pub fn with_client(client: reqwest::blocking::Client) -> Self {
-        Self { client }
+    /// A handler with the given options.
+    pub fn with_options(options: HttpOptions) -> Self {
+        let client = reqwest::blocking::Client::builder()
+            .timeout(options.timeout)
+            .redirect(redirect_policy(options.policy, options.max_redirects))
+            .build()
+            .expect("reqwest client with a custom redirect policy");
+        Self {
+            client,
+            max_body_bytes: options.max_body_bytes,
+        }
     }
 }
 
@@ -27,23 +86,60 @@ impl Default for HttpSchemeHandler {
     }
 }
 
+fn get(client: &reqwest::blocking::Client, url: &Url, cap: u64) -> Result<Vec<u8>, LoadError> {
+    let io = |e: &dyn std::fmt::Display| LoadError::Io(format!("{url}: {e}"));
+    let response = client.get(url.clone()).send().map_err(|e| {
+        // reqwest hides the policy's reason in the error's source chain.
+        let mut message = e.to_string();
+        let mut source = std::error::Error::source(&e);
+        while let Some(inner) = source {
+            message.push_str(&format!(": {inner}"));
+            source = inner.source();
+        }
+        io(&message)
+    })?;
+    if response.content_length().is_some_and(|n| n > cap) {
+        return Err(io(&format_args!("response larger than {cap} bytes")));
+    }
+    let mut body = Vec::new();
+    response
+        .take(cap + 1)
+        .read_to_end(&mut body)
+        .map_err(|e| io(&e))?;
+    if body.len() as u64 > cap {
+        return Err(io(&format_args!("response larger than {cap} bytes")));
+    }
+    Ok(body)
+}
+
 impl SchemeHandler for HttpSchemeHandler {
     fn schemes(&self) -> &[&str] {
         &["http", "https"]
     }
 
-    fn fetch(&self, request: Request, completion: Completion) {
+    fn fetch(&self, url: &Url, completion: Completion) {
         let client = self.client.clone();
-        let url = request.url;
-        std::thread::spawn(move || {
-            let result = client
-                .get(&url)
-                .send()
-                .and_then(|response| response.bytes())
-                .map(|bytes| bytes.to_vec())
-                .map_err(|error| LoadError::Io(format!("{url}: {error}")));
-            completion.complete(result);
-        });
+        let cap = self.max_body_bytes;
+        let url = url.clone();
+        // The slot lets us still complete the request if the thread cannot start.
+        let slot = Arc::new(Mutex::new(Some(completion)));
+        let worker_slot = slot.clone();
+        let worker_url = url.clone();
+        let spawned = std::thread::Builder::new()
+            .name("exo-noonoo-net-http".to_owned())
+            .spawn(move || {
+                let result = get(&client, &worker_url, cap);
+                if let Some(completion) = worker_slot.lock().ok().and_then(|mut s| s.take()) {
+                    completion.complete(result);
+                }
+            });
+        if let Err(error) = spawned
+            && let Some(completion) = slot.lock().ok().and_then(|mut s| s.take())
+        {
+            completion.complete(Err(LoadError::Io(format!(
+                "{url}: could not start a worker thread: {error}"
+            ))));
+        }
     }
 }
 
@@ -56,5 +152,11 @@ mod tests {
         let handler = HttpSchemeHandler::new();
         assert!(handler.schemes().contains(&"http"));
         assert!(handler.schemes().contains(&"https"));
+    }
+
+    #[test]
+    fn redirect_policy_closure_denies_and_follows() {
+        // Exercised end to end in tests/http_tests.rs; here only construction.
+        let _ = redirect_policy(Arc::new(DefaultNetPolicy), 3);
     }
 }
