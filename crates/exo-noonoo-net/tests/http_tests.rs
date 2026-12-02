@@ -26,6 +26,19 @@ fn server() -> u16 {
                 "/a" => format!(
                     "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:{port}/b\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
                 ),
+                "/slow" => {
+                    // Headers at once, then one byte every 100 ms for 3 s.
+                    let _ = stream.write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 30\r\nConnection: close\r\n\r\n",
+                    );
+                    for _ in 0..30 {
+                        if stream.write_all(b"x").is_err() || stream.flush().is_err() {
+                            break;
+                        }
+                        std::thread::sleep(Duration::from_millis(100));
+                    }
+                    continue;
+                }
                 "/big" => format!(
                     "HTTP/1.1 200 OK\r\nContent-Length: 100\r\nConnection: close\r\n\r\n{}",
                     "x".repeat(100)
@@ -67,7 +80,7 @@ fn load(loader: &ExoLoader, url: &str) -> Result<Vec<u8>, LoadError> {
 fn loader(policy: Arc<dyn NetPolicy>, max_body_bytes: u64) -> ExoLoader {
     ExoLoader::builder()
         .add_handler(HttpSchemeHandler::with_options(HttpOptions {
-            policy: policy.clone(),
+            policy: Some(policy.clone()),
             max_body_bytes,
             ..HttpOptions::default()
         }))
@@ -116,4 +129,37 @@ fn a_response_at_the_cap_is_accepted() {
             .len(),
         100
     );
+}
+
+#[test]
+fn the_deadline_covers_a_slow_body() {
+    let port = server();
+    let l = ExoLoader::builder()
+        .add_handler(HttpSchemeHandler::with_options(HttpOptions {
+            timeout: Duration::from_millis(500),
+            ..HttpOptions::default()
+        }))
+        .build();
+    let start = Instant::now();
+    match load(&l, &format!("http://127.0.0.1:{port}/slow")) {
+        Err(LoadError::Io(m)) => assert!(m.contains("deadline") || m.contains("timed out"), "{m}"),
+        other => panic!("expected a deadline error, got {other:?}"),
+    }
+    assert!(
+        start.elapsed() < Duration::from_millis(2500),
+        "{:?}",
+        start.elapsed()
+    );
+}
+
+#[test]
+fn by_default_no_redirect_is_followed() {
+    let port = server();
+    let l = ExoLoader::builder()
+        .add_handler(HttpSchemeHandler::new())
+        .build();
+    match load(&l, &format!("http://127.0.0.1:{port}/a")) {
+        Err(LoadError::Io(m)) => assert!(m.contains("redirect"), "{m}"),
+        other => panic!("expected a redirect error, got {other:?}"),
+    }
 }
