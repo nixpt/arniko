@@ -1,5 +1,5 @@
 //! Direct DOM Mutation API — a thin, high-level wrapper over
-//! a [`DomWrite`](crate::dom::DomWrite) that notifies a `SceneScheduler` on
+//! a [`DomWrite`] that notifies a `SceneScheduler` on
 //! every mutation.
 //!
 //! This is the "dom-capability native path" from the Phase 5 roadmap.

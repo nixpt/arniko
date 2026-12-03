@@ -40,8 +40,9 @@ impl EventRouter {
     /// Register a global key-down handler.
     ///
     /// The handler receives the engine-neutral [`KeyEvent`] for every `keydown`
-    /// event in the document. Use `event.key` / `event.modifiers` / `event.code`
-    /// to filter.
+    /// event in the document. Filter on `event.key` and `event.modifiers`;
+    /// `event.code` is the physical key and is `Code::Unidentified` on a
+    /// backend that does not report it (noonoo's key event has no code).
     pub fn on_key(&self, handler: impl Fn(&KeyEvent) + Send + Sync + 'static) -> &Self {
         self.global_key_handlers.lock().push(Box::new(handler));
         self

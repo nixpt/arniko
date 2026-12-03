@@ -79,7 +79,8 @@ pub trait DomWrite {
 
     // -- attributes and style ---------------------------------------------
 
-    /// Set (or replace) an attribute.
+    /// Set (or replace) an attribute. `name` is a local name; no namespace is
+    /// applied (see [`AttrName`]).
     fn set_attribute(&mut self, node: usize, name: &str, value: &str);
 
     /// Remove an attribute. Absent attributes are not an error.
@@ -104,7 +105,11 @@ pub trait DomWrite {
 
 /// Anything that can name an attribute: a plain `&str` / `String`, or an
 /// engine's own qualified name (accepted so older call sites keep compiling).
-/// Only the local name is used; attributes carry no namespace here.
+/// Only the local name is used: a namespaced name (a bliss `QualName` with a
+/// prefix or namespace) loses its namespace and becomes a null-namespace
+/// attribute. That is safe for bliss because arniko only ever sets plain HTML
+/// attributes (`class`, `style`, `id`, `title`), all of which bliss created with
+/// an empty namespace (`ns!()`) before this seam too.
 pub trait AttrName {
     fn attr_local_name(&self) -> &str;
 }
