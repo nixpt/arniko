@@ -2,7 +2,7 @@ use std::fmt::Display;
 use std::marker::PhantomData;
 use std::sync::Arc;
 
-use bliss_dom::{Attribute, DocumentMutator, QualName, local_name, ns};
+use crate::dom::{Attr, DomWrite};
 
 use super::reactor::{ItemState, Scope};
 use super::signal::Reactive;
@@ -13,7 +13,7 @@ use super::{Reactor, Signal};
 pub trait View {
     fn mount(
         &self,
-        mutator: &mut DocumentMutator,
+        mutator: &mut dyn DomWrite,
         reactor: &mut Reactor,
         parent: usize,
     ) -> (usize, Scope);
@@ -23,7 +23,7 @@ pub trait View {
 impl View for Box<dyn View> {
     fn mount(
         &self,
-        mutator: &mut DocumentMutator,
+        mutator: &mut dyn DomWrite,
         reactor: &mut Reactor,
         parent: usize,
     ) -> (usize, Scope) {
@@ -31,12 +31,12 @@ impl View for Box<dyn View> {
     }
 }
 
-fn div_name() -> QualName {
-    QualName::new(None, ns!(html), local_name!("div"))
+fn div_name() -> &'static str {
+    "div"
 }
 
-fn span_name() -> QualName {
-    QualName::new(None, ns!(html), local_name!("span"))
+fn span_name() -> &'static str {
+    "span"
 }
 
 /// Injects a raw HTML string into a wrapper `<div>` via `set_inner_html`.
@@ -46,11 +46,11 @@ pub struct StaticHtml(pub String);
 impl View for StaticHtml {
     fn mount(
         &self,
-        mutator: &mut DocumentMutator,
+        mutator: &mut dyn DomWrite,
         _reactor: &mut Reactor,
         parent: usize,
     ) -> (usize, Scope) {
-        let node_id = mutator.create_element(div_name(), vec![]);
+        let node_id = mutator.create_element(div_name(), &[]);
         mutator.append_children(parent, &[node_id]);
         mutator.set_inner_html(node_id, &self.0);
         // StaticHtml has no reactive bindings, so return an empty scope
@@ -70,7 +70,7 @@ pub struct Text(pub String);
 impl View for Text {
     fn mount(
         &self,
-        mutator: &mut DocumentMutator,
+        mutator: &mut dyn DomWrite,
         _reactor: &mut Reactor,
         parent: usize,
     ) -> (usize, Scope) {
@@ -106,7 +106,7 @@ impl<T: Clone + Display + 'static, R: Reactive<T>> ReactiveText<T, R> {
 impl<T: Clone + Display + 'static, R: Reactive<T>> View for ReactiveText<T, R> {
     fn mount(
         &self,
-        mutator: &mut DocumentMutator,
+        mutator: &mut dyn DomWrite,
         reactor: &mut Reactor,
         parent: usize,
     ) -> (usize, Scope) {
@@ -122,7 +122,7 @@ impl<T: Clone + Display + 'static, R: Reactive<T>> View for ReactiveText<T, R> {
 
 /// A `<div>` wrapping child views. Pass style via `attrs`.
 pub struct Div {
-    pub attrs: Vec<Attribute>,
+    pub attrs: Vec<Attr>,
     pub children: Vec<Box<dyn View>>,
 }
 
@@ -135,10 +135,7 @@ impl Div {
     }
 
     pub fn styled(style: impl Into<String>, children: Vec<Box<dyn View>>) -> Self {
-        let style_attr = Attribute {
-            name: QualName::new(None, ns!(), local_name!("style")),
-            value: style.into(),
-        };
+        let style_attr = ("style".to_string(), style.into());
         Div {
             attrs: vec![style_attr],
             children,
@@ -149,11 +146,11 @@ impl Div {
 impl View for Div {
     fn mount(
         &self,
-        mutator: &mut DocumentMutator,
+        mutator: &mut dyn DomWrite,
         reactor: &mut Reactor,
         parent: usize,
     ) -> (usize, Scope) {
-        let node_id = mutator.create_element(div_name(), self.attrs.clone());
+        let node_id = mutator.create_element(div_name(), &self.attrs);
         mutator.append_children(parent, &[node_id]);
         let mut combined_scope = Scope {
             reactor: reactor as *mut _,
@@ -170,7 +167,7 @@ impl View for Div {
 
 /// A `<span>` wrapping child views.
 pub struct Span {
-    pub attrs: Vec<Attribute>,
+    pub attrs: Vec<Attr>,
     pub children: Vec<Box<dyn View>>,
 }
 
@@ -186,11 +183,11 @@ impl Span {
 impl View for Span {
     fn mount(
         &self,
-        mutator: &mut DocumentMutator,
+        mutator: &mut dyn DomWrite,
         reactor: &mut Reactor,
         parent: usize,
     ) -> (usize, Scope) {
-        let node_id = mutator.create_element(span_name(), self.attrs.clone());
+        let node_id = mutator.create_element(span_name(), &self.attrs);
         mutator.append_children(parent, &[node_id]);
         let mut combined_scope = Scope {
             reactor: reactor as *mut _,
@@ -213,7 +210,7 @@ pub struct ComponentView<C: crate::Component>(pub C);
 impl<C: crate::Component> View for ComponentView<C> {
     fn mount(
         &self,
-        mutator: &mut DocumentMutator,
+        mutator: &mut dyn DomWrite,
         reactor: &mut Reactor,
         parent: usize,
     ) -> (usize, Scope) {
@@ -239,7 +236,7 @@ where
 {
     source: R,
     template: Arc<dyn Fn(&T) -> Box<dyn View> + Send + Sync>,
-    attrs: Vec<Attribute>,
+    attrs: Vec<Attr>,
     _marker: PhantomData<T>,
 }
 
@@ -264,10 +261,7 @@ where
         source: R,
         template: impl Fn(&T) -> Box<dyn View> + Send + Sync + 'static,
     ) -> Self {
-        let style_attr = Attribute {
-            name: QualName::new(None, ns!(), local_name!("style")),
-            value: style.into(),
-        };
+        let style_attr = ("style".to_string(), style.into());
         For {
             source,
             template: Arc::new(template),
@@ -284,11 +278,11 @@ where
 {
     fn mount(
         &self,
-        mutator: &mut DocumentMutator,
+        mutator: &mut dyn DomWrite,
         reactor: &mut Reactor,
         parent: usize,
     ) -> (usize, Scope) {
-        let container_id = mutator.create_element(div_name(), self.attrs.clone());
+        let container_id = mutator.create_element(div_name(), &self.attrs);
         mutator.append_children(parent, &[container_id]);
 
         // Mount initial items, each with a dedicated child reactor so nested

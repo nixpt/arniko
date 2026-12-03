@@ -53,14 +53,14 @@ use std::hash::Hash;
 use std::marker::PhantomData;
 use std::sync::Arc;
 
-use bliss_dom::{Attribute, DocumentMutator, QualName, local_name, ns};
+use crate::dom::{Attr, DomWrite};
 
 use super::reactor::{ItemState, Reactor, Scope};
 use super::signal::Reactive;
 use super::view::View;
 
-fn div_name() -> QualName {
-    QualName::new(None, ns!(html), local_name!("div"))
+fn div_name() -> &'static str {
+    "div"
 }
 
 /// Keyed list view. Each child is identified by `K` (extracted via `key_fn`).
@@ -74,7 +74,7 @@ where
     source: R,
     key_fn: Arc<dyn Fn(&T) -> K + Send + Sync>,
     template: Arc<dyn Fn(&T) -> Box<dyn View> + Send + Sync>,
-    attrs: Vec<Attribute>,
+    attrs: Vec<Attr>,
     _marker: PhantomData<T>,
 }
 
@@ -107,10 +107,7 @@ where
         key_fn: impl Fn(&T) -> K + Send + Sync + 'static,
         template: impl Fn(&T) -> Box<dyn View> + Send + Sync + 'static,
     ) -> Self {
-        let style_attr = Attribute {
-            name: QualName::new(None, ns!(), local_name!("style")),
-            value: style.into(),
-        };
+        let style_attr = ("style".to_string(), style.into());
         KeyedFor {
             source,
             key_fn: Arc::new(key_fn),
@@ -129,11 +126,11 @@ where
 {
     fn mount(
         &self,
-        mutator: &mut DocumentMutator,
+        mutator: &mut dyn DomWrite,
         reactor: &mut Reactor,
         parent: usize,
     ) -> (usize, Scope) {
-        let container_id = mutator.create_element(div_name(), self.attrs.clone());
+        let container_id = mutator.create_element(div_name(), &self.attrs);
         mutator.append_children(parent, &[container_id]);
 
         // Mount initial items keyed by key. Order is recorded in `order: Vec<K>`.

@@ -27,7 +27,7 @@
 //! });
 //! ```
 
-use bliss_dom::DocumentMutator;
+use crate::dom::DomWrite;
 
 use crate::mustang::SceneScheduler;
 
@@ -38,7 +38,7 @@ use super::Reactor;
 /// wants a single flush + DOM patch cycle.
 pub fn batch<O, F: FnOnce() -> O>(
     reactor: &mut Reactor,
-    mutator: &mut DocumentMutator,
+    mutator: &mut dyn DomWrite,
     scheduler: Option<&SceneScheduler>,
     f: F,
 ) -> O {

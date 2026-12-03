@@ -9,9 +9,9 @@ use crate::components::escape_html;
 use crate::{Component, ComponentMetadata};
 
 #[cfg(feature = "reactive")]
-use crate::reactive::{Div, ReactiveHtml, Reactor, Scope, Signal, Text, View};
+use crate::dom::DomWrite;
 #[cfg(feature = "reactive")]
-use bliss_dom::DocumentMutator;
+use crate::reactive::{Div, ReactiveHtml, Reactor, Scope, Signal, Text, View};
 
 /// Toast position on screen.
 #[derive(Clone, PartialEq, Default)]
@@ -51,7 +51,7 @@ pub enum ToastVariant {
 /// ```rust,ignore
 /// # #[cfg(feature = "reactive")] {
 /// use arniko::{mount_toast, reactive::{Signal, Reactor}};
-/// use bliss_dom::DocumentMutator;
+/// use arniko::dom::DomWrite;
 ///
 /// // `mount_toast` registers a reactive binding on the supplied reactor
 /// // and returns the container node ID + the lifecycle scope:
@@ -165,7 +165,7 @@ pub fn toast_reactive_with_variant(
 /// Returns the container node ID and a Scope for lifecycle management.
 #[cfg(feature = "reactive")]
 pub fn mount_toast(
-    mutator: &mut DocumentMutator,
+    mutator: &mut dyn DomWrite,
     reactor: &mut Reactor,
     parent_id: usize,
     toast_message: &Signal<Option<String>>,
@@ -183,7 +183,7 @@ pub fn mount_toast(
 /// Returns the container node ID and a Scope for lifecycle management.
 #[cfg(feature = "reactive")]
 pub fn mount_toast_with_variant(
-    mutator: &mut DocumentMutator,
+    mutator: &mut dyn DomWrite,
     reactor: &mut Reactor,
     parent_id: usize,
     toast_message: &Signal<Option<String>>,

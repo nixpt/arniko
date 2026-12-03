@@ -50,19 +50,6 @@ use anyrender_vello::{
     CustomPaintCtx, CustomPaintSource, DeviceHandle, TextureHandle, vello, wgpu,
 };
 use arniko::reactive::{Div, Text, View, launch_reactive_configured};
-use bliss_dom::{Attribute, QualName, local_name, ns};
-
-fn canvas_name() -> QualName {
-    QualName::new(None, ns!(html), local_name!("canvas"))
-}
-
-fn style_attr(value: impl Into<String>) -> Attribute {
-    Attribute {
-        name: QualName::new(None, ns!(), local_name!("style")),
-        value: value.into(),
-    }
-}
-
 const OFFSCREEN_W: u32 = 220;
 const OFFSCREEN_H: u32 = 160;
 
@@ -231,14 +218,13 @@ fn main() {
             let (shell_id, _scope) = shell.mount(mutator, reactor, root);
 
             let canvas_id = mutator.create_element(
-                canvas_name(),
-                vec![
-                    Attribute {
-                        name: QualName::new(None, ns!(), local_name!("src")),
-                        value: "0".to_string(),
-                    },
-                    style_attr(
-                        "width:220px; height:160px; border:2px solid #a855f7; display:block;",
+                "canvas",
+                &[
+                    ("src".to_string(), "0".to_string()),
+                    (
+                        "style".to_string(),
+                        "width:220px; height:160px; border:2px solid #a855f7; display:block;"
+                            .to_string(),
                     ),
                 ],
             );

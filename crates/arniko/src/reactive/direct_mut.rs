@@ -1,5 +1,5 @@
 //! Direct DOM Mutation API — a thin, high-level wrapper over
-//! `bliss_dom::DocumentMutator` that notifies a `SceneScheduler` on
+//! a [`DomWrite`](crate::dom::DomWrite) that notifies a `SceneScheduler` on
 //! every mutation.
 //!
 //! This is the "dom-capability native path" from the Phase 5 roadmap.
@@ -19,18 +19,17 @@
 //! ```rust,ignore
 //! use arniko::reactive::direct_mut::DirectDomMutator;
 //! use arniko::reactive::scheduler::SceneScheduler;
-//! use bliss_dom::qual_name;
 //!
 //! let scheduler = SceneScheduler::new();
 //! let mut m = doc.inner_mut().mutate();
 //! let m = DirectDomMutator::new(&mut m, &scheduler);
 //!
 //! m.set_text(text_node_id, "Hello, world!")?;
-//! m.set_attr(button_id, qual_name!("disabled", html), "")?;
+//! m.set_attr(button_id, "disabled", "")?; // or a bliss qual_name!
 //! m.remove_node(old_child_id)?;
 //! ```
 
-use bliss_dom::{DocumentMutator, QualName, qual_name};
+use crate::dom::{AttrName, DomWrite};
 
 use crate::mustang::Region;
 use crate::mustang::scheduler::SceneScheduler;
@@ -44,7 +43,7 @@ use crate::mustang::scheduler::SceneScheduler;
 /// (`on_dom_changed`) from per-region dirtiness (`on_region_changed`).
 /// Every mutation here tries to report WHERE it happened: the mutated
 /// node's last-computed layout rect (from
-/// `BaseDocument::get_client_bounding_rect`), expanded conservatively
+/// [`DomWrite::client_rect`]), expanded conservatively
 /// because a mutation can grow content beyond the pre-mutation rect
 /// (lengthened text, an attribute adding padding, ...). When no rect is
 /// available (node not in the tree, layout never computed) the fallback
@@ -53,8 +52,8 @@ use crate::mustang::scheduler::SceneScheduler;
 /// The frame side consumes this via `SceneScheduler::take_dirty()`: a
 /// whole-scene flag re-checks every effect; otherwise only effects
 /// intersecting the returned rects need re-application.
-pub struct DirectDomMutator<'doc, 'data, 'sched> {
-    inner: &'doc mut DocumentMutator<'data>,
+pub struct DirectDomMutator<'doc, 'sched> {
+    inner: &'doc mut dyn DomWrite,
     scheduler: &'sched SceneScheduler,
 }
 
@@ -64,14 +63,14 @@ pub struct DirectDomMutator<'doc, 'data, 'sched> {
 /// last-computed geometry.
 const REGION_PAD: f32 = 64.0;
 
-impl<'doc, 'data, 'sched> DirectDomMutator<'doc, 'data, 'sched> {
-    pub fn new(inner: &'doc mut DocumentMutator<'data>, scheduler: &'sched SceneScheduler) -> Self {
+impl<'doc, 'sched> DirectDomMutator<'doc, 'sched> {
+    pub fn new(inner: &'doc mut dyn DomWrite, scheduler: &'sched SceneScheduler) -> Self {
         Self { inner, scheduler }
     }
 
-    /// Borrow the underlying `DocumentMutator` for operations not
-    /// covered by this trait (escape hatch).
-    pub fn raw(&mut self) -> &mut DocumentMutator<'data> {
+    /// Borrow the underlying [`DomWrite`] for operations not
+    /// covered by this wrapper (escape hatch).
+    pub fn raw(&mut self) -> &mut dyn DomWrite {
         self.inner
     }
 
@@ -84,7 +83,7 @@ impl<'doc, 'data, 'sched> DirectDomMutator<'doc, 'data, 'sched> {
     /// same last-layout rect for in-place edits, but removals need the
     /// pre-removal lookup.
     fn notify(&mut self, node_id: usize) {
-        if let Some(rect) = self.inner.doc.get_client_bounding_rect(node_id) {
+        if let Some(rect) = self.inner.client_rect(node_id) {
             let region = Region::new(
                 ((rect.x as f32) - REGION_PAD).max(0.0),
                 ((rect.y as f32) - REGION_PAD).max(0.0),
@@ -98,22 +97,23 @@ impl<'doc, 'data, 'sched> DirectDomMutator<'doc, 'data, 'sched> {
     }
 
     /// Set the text content of a text node. No-op if `node_id` is not
-    /// a text node (matches `DocumentMutator::set_node_text` semantics).
+    /// a text node (matches `DomWrite::set_node_text` semantics).
     pub fn set_text(&mut self, node_id: usize, text: &str) {
         self.notify(node_id);
         self.inner.set_node_text(node_id, text);
     }
 
     /// Set an attribute on an element. Notifies the scheduler.
-    pub fn set_attr(&mut self, node_id: usize, name: QualName, value: &str) {
+    pub fn set_attr(&mut self, node_id: usize, name: impl AttrName, value: &str) {
         self.notify(node_id);
-        self.inner.set_attribute(node_id, name, value);
+        self.inner
+            .set_attribute(node_id, name.attr_local_name(), value);
     }
 
     /// Clear an attribute. Notifies the scheduler.
-    pub fn remove_attr(&mut self, node_id: usize, name: QualName) {
+    pub fn remove_attr(&mut self, node_id: usize, name: impl AttrName) {
         self.notify(node_id);
-        self.inner.clear_attribute(node_id, name);
+        self.inner.clear_attribute(node_id, name.attr_local_name());
     }
 
     /// Remove a node from its parent (kept alive, not dropped). Notifies the scheduler.
@@ -175,12 +175,12 @@ impl<'doc, 'data, 'sched> DirectDomMutator<'doc, 'data, 'sched> {
 
     /// Convenience: set the `id` attribute. Notifies the scheduler.
     pub fn set_id(&mut self, node_id: usize, id: &str) {
-        self.set_attr(node_id, qual_name!("id"), id);
+        self.set_attr(node_id, "id", id);
     }
 
     /// Convenience: set the `class` attribute. Notifies the scheduler.
     pub fn set_class(&mut self, node_id: usize, class: &str) {
-        self.set_attr(node_id, qual_name!("class"), class);
+        self.set_attr(node_id, "class", class);
     }
 }
 
@@ -286,7 +286,7 @@ mod tests {
         let mut inner = doc.inner_mut();
         let mut mutator = inner.mutate();
         let mut dm = DirectDomMutator::new(&mut mutator, &scheduler);
-        dm.set_attr(panel_id, qual_name!("title"), "1");
+        dm.set_attr(panel_id, "title", "1");
         dm.set_text(label_id, "again");
         drop(dm);
         drop(mutator);

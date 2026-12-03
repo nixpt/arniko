@@ -37,13 +37,13 @@
 use std::cell::Cell;
 use std::panic::AssertUnwindSafe;
 
-use bliss_dom::{DocumentMutator, QualName, local_name, ns};
+use crate::dom::DomWrite;
 
 use super::reactor::{Reactor, Scope};
 use super::view::View;
 
-fn div_name() -> QualName {
-    QualName::new(None, ns!(html), local_name!("div"))
+fn div_name() -> &'static str {
+    "div"
 }
 
 /// Catch panics from `child()` mount and from binding flush; surface
@@ -80,7 +80,7 @@ impl ErrorBoundary {
 impl View for ErrorBoundary {
     fn mount(
         &self,
-        mutator: &mut DocumentMutator,
+        mutator: &mut dyn DomWrite,
         reactor: &mut Reactor,
         parent: usize,
     ) -> (usize, Scope) {
@@ -88,7 +88,7 @@ impl View for ErrorBoundary {
         // state on panic. The container's child slot is empty at this point;
         // panic'd mount may have appended children before unwinding — those
         // are dropped with the container via remove_and_drop_node in the Err arm.
-        let container_id = mutator.create_element(div_name(), vec![]);
+        let container_id = mutator.create_element(div_name(), &[]);
         mutator.append_children(parent, &[container_id]);
 
         // Construct `child_view` INSIDE the catch so that a panic from the
@@ -119,7 +119,7 @@ impl View for ErrorBoundary {
                     // orphaned container and any partial children it may have.
                     mutator.remove_and_drop_node(container_id);
                 }
-                let new_container_id = mutator.create_element(div_name(), vec![]);
+                let new_container_id = mutator.create_element(div_name(), &[]);
                 mutator.append_children(parent, &[new_container_id]);
                 let fallback_view = (self.fallback)();
                 let (_, fallback_scope) = fallback_view.mount(mutator, reactor, new_container_id);

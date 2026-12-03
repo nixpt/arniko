@@ -6,7 +6,7 @@
 use super::reactor::Scope;
 use super::signal::Reactive;
 use super::{Reactor, View};
-use bliss_dom::{Attribute, DocumentMutator, QualName, local_name, ns};
+use crate::dom::{Attr, DomWrite};
 
 /// A `View` that mounts a `<div>` and keeps its `innerHTML` in sync with a
 /// `Reactive<String>` source. The initial HTML is rendered on mount, and
@@ -52,26 +52,19 @@ impl<R: Reactive<String>> ReactiveHtml<R> {
 impl<R: Reactive<String>> View for ReactiveHtml<R> {
     fn mount(
         &self,
-        mutator: &mut DocumentMutator,
+        mutator: &mut dyn DomWrite,
         reactor: &mut Reactor,
         parent: usize,
     ) -> (usize, Scope) {
-        let mut attrs = vec![];
+        let mut attrs: Vec<Attr> = vec![];
         if let Some(ref cls) = self.class_name {
-            attrs.push(Attribute {
-                name: QualName::new(None, ns!(), local_name!("class")),
-                value: cls.clone(),
-            });
+            attrs.push(("class".to_string(), cls.clone()));
         }
         if let Some(ref style) = self.style {
-            attrs.push(Attribute {
-                name: QualName::new(None, ns!(), local_name!("style")),
-                value: style.clone(),
-            });
+            attrs.push(("style".to_string(), style.clone()));
         }
 
-        let node_id =
-            mutator.create_element(QualName::new(None, ns!(html), local_name!("div")), attrs);
+        let node_id = mutator.create_element("div", &attrs);
         mutator.append_children(parent, &[node_id]);
 
         // Initial render

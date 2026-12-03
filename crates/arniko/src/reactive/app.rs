@@ -16,6 +16,8 @@ use winit::window::WindowId;
 use super::Reactor;
 use super::signal::{Signal, WakeFn};
 use super::sink::{EventRouter, event_router};
+use crate::backend::{BlissBackend, ReactiveBackend, ReactiveSetup, RendererConfig};
+use crate::dom::DomWrite;
 use crate::mustang::SceneScheduler;
 
 /// Reactive runtime context — holds a wake closure so `Signal::set()` can
@@ -121,7 +123,7 @@ impl ApplicationHandler for ReactiveApplication {
 /// Launch a reactive arniko application.
 ///
 /// `setup` receives:
-/// - `&mut DocumentMutator` — create DOM nodes, mount views
+/// - `&mut dyn DomWrite`    — create DOM nodes, mount views
 /// - `&mut Reactor`         — signal→DOM patch bindings (registered by `View::mount`)
 /// - `&mut EventRouter`     — register click handlers by node ID (from `View::mount` return value)
 /// - `usize`                — the `<body id="arniko-root">` node; mount your root view here
@@ -131,13 +133,7 @@ impl ApplicationHandler for ReactiveApplication {
 ///
 /// For GPU effects (blur, transforms, …), use [`launch_reactive_configured`] instead.
 pub fn launch_reactive(
-    setup: impl FnOnce(
-        &mut bliss::dom::DocumentMutator,
-        &mut Reactor,
-        &mut EventRouter,
-        usize,
-        &ReactiveRuntime,
-    ),
+    setup: impl FnOnce(&mut dyn DomWrite, &mut Reactor, &mut EventRouter, usize, &ReactiveRuntime),
 ) {
     launch_reactive_configured(setup, |_| {});
 }
@@ -169,13 +165,7 @@ pub fn launch_reactive(
 /// [`launch_reactive_scheduled`] when your effect hook needs the
 /// per-frame dirty state.
 pub fn launch_reactive_configured(
-    setup: impl FnOnce(
-        &mut bliss::dom::DocumentMutator,
-        &mut Reactor,
-        &mut EventRouter,
-        usize,
-        &ReactiveRuntime,
-    ),
+    setup: impl FnOnce(&mut dyn DomWrite, &mut Reactor, &mut EventRouter, usize, &ReactiveRuntime),
     configure_renderer: impl FnOnce(&mut VelloWindowRenderer),
 ) {
     launch_reactive_scheduled(
@@ -213,7 +203,7 @@ pub fn launch_reactive_configured(
 /// ```
 pub fn launch_reactive_scheduled(
     setup: impl FnOnce(
-        &mut bliss::dom::DocumentMutator,
+        &mut dyn DomWrite,
         &mut Reactor,
         &mut EventRouter,
         usize,
@@ -222,73 +212,85 @@ pub fn launch_reactive_scheduled(
     ),
     configure_renderer: impl FnOnce(&mut VelloWindowRenderer, &SceneScheduler),
 ) {
-    let event_loop = create_default_event_loop();
-    let (proxy, receiver) = BlissShellProxy::new(event_loop.create_proxy());
+    BlissBackend.run_reactive(Box::new(setup), Box::new(configure_renderer));
+}
 
-    // Reactive runtime — the waker uses proxy.wake_up() so it works
-    // before any WindowId is known (window is created after setup).
-    let rt = ReactiveRuntime {
-        wake_fn: Arc::new({
-            let proxy = proxy.clone();
-            move || proxy.wake_up()
-        }),
-    };
+impl ReactiveBackend for BlissBackend {
+    type Renderer = VelloWindowRenderer;
 
-    let scheduler = SceneScheduler::new();
+    fn run_reactive<'a>(
+        self,
+        setup: ReactiveSetup<'a>,
+        configure_renderer: RendererConfig<'a, VelloWindowRenderer>,
+    ) {
+        let event_loop = create_default_event_loop();
+        let (proxy, receiver) = BlissShellProxy::new(event_loop.create_proxy());
 
-    let mut doc = HtmlDocument::from_html(
-        r#"<!DOCTYPE html><html><head></head><body id="arniko-root"></body></html>"#,
-        DocumentConfig {
-            net_provider: Some(Arc::new(DummyNetProvider)),
-            // Real html5ever-backed parser. Without this, BaseDocument falls
-            // back to DummyHtmlParserProvider (a silent no-op), which makes
-            // DocumentMutator::set_inner_html do nothing — ComponentView
-            // mounts (Button etc.) and reactive innerHTML binds render empty.
-            html_parser_provider: Some(Arc::new(bliss::html::HtmlProvider)),
-            ..Default::default()
-        },
-    );
+        // Reactive runtime — the waker uses proxy.wake_up() so it works
+        // before any WindowId is known (window is created after setup).
+        let rt = ReactiveRuntime {
+            wake_fn: Arc::new({
+                let proxy = proxy.clone();
+                move || proxy.wake_up()
+            }),
+        };
 
-    let (mut router, sink) = event_router();
-    let reactor = {
-        let mut inner = doc.inner_mut();
-        inner.set_event_sink(Arc::new(sink));
-        inner.set_events_enabled(true);
+        let scheduler = SceneScheduler::new();
 
-        // D-2c-followup: root_element widened to Option<&Node>; degrade to a
-        // sentinel id (0) instead of unwrap-panicking.
-        let root_id = inner
-            .get_element_by_id("arniko-root")
-            .unwrap_or_else(|| inner.root_element().map(|r| r.id).unwrap_or(0));
-
-        let mut reactor = Reactor::new();
-        let mut mutator = inner.mutate();
-        setup(
-            &mut mutator,
-            &mut reactor,
-            &mut router,
-            root_id,
-            &rt,
-            &scheduler,
+        let mut doc = HtmlDocument::from_html(
+            r#"<!DOCTYPE html><html><head></head><body id="arniko-root"></body></html>"#,
+            DocumentConfig {
+                net_provider: Some(Arc::new(DummyNetProvider)),
+                // Real html5ever-backed parser. Without this, BaseDocument falls
+                // back to DummyHtmlParserProvider (a silent no-op), which makes
+                // DocumentMutator::set_inner_html do nothing — ComponentView
+                // mounts (Button etc.) and reactive innerHTML binds render empty.
+                html_parser_provider: Some(Arc::new(bliss::html::HtmlProvider)),
+                ..Default::default()
+            },
         );
-        reactor
-    };
 
-    let reactor = Arc::new(Mutex::new(reactor));
+        let (mut router, sink) = event_router();
+        let reactor = {
+            let mut inner = doc.inner_mut();
+            inner.set_event_sink(Arc::new(sink));
+            inner.set_events_enabled(true);
 
-    let mut renderer = VelloWindowRenderer::new();
-    configure_renderer(&mut renderer, &scheduler);
+            // D-2c-followup: root_element widened to Option<&Node>; degrade to a
+            // sentinel id (0) instead of unwrap-panicking.
+            let root_id = inner
+                .get_element_by_id("arniko-root")
+                .unwrap_or_else(|| inner.root_element().map(|r| r.id).unwrap_or(0));
 
-    let window = WindowConfig::new(Box::new(doc) as _, renderer);
+            let mut reactor = Reactor::new();
+            let mut mutator = inner.mutate();
+            setup(
+                &mut mutator,
+                &mut reactor,
+                &mut router,
+                root_id,
+                &rt,
+                &scheduler,
+            );
+            reactor
+        };
 
-    let mut application = BlissApplication::new(proxy, receiver);
-    application.add_window(window);
+        let reactor = Arc::new(Mutex::new(reactor));
 
-    event_loop
-        .run_app(ReactiveApplication {
-            inner: application,
-            reactor,
-            scheduler: Some(scheduler),
-        })
-        .unwrap();
+        let mut renderer = VelloWindowRenderer::new();
+        configure_renderer(&mut renderer, &scheduler);
+
+        let window = WindowConfig::new(Box::new(doc) as _, renderer);
+
+        let mut application = BlissApplication::new(proxy, receiver);
+        application.add_window(window);
+
+        event_loop
+            .run_app(ReactiveApplication {
+                inner: application,
+                reactor,
+                scheduler: Some(scheduler),
+            })
+            .unwrap();
+    }
 }

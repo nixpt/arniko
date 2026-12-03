@@ -45,6 +45,10 @@ pub mod components;
 pub mod reactive;
 
 pub mod css;
+pub mod dom;
+
+#[cfg(any(feature = "launch", feature = "reactive"))]
+pub mod backend;
 
 // Mustang is now an external crate at crates/platform/rendering/mustang
 // Re-export it when gpu or reactive is enabled (reactive's SceneScheduler hook
@@ -169,7 +173,8 @@ impl ArnikoHtmlBuilder {
 
     #[cfg(feature = "launch")]
     pub fn launch(self) {
-        bliss::launch_static_html(&self.render());
+        use crate::backend::Backend as _;
+        crate::backend::BlissBackend.launch_static_html(&self.render());
     }
 
     /// Build the complete HTML document string.
