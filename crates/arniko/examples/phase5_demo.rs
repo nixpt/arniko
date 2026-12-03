@@ -13,24 +13,20 @@
 //!   CARGO_TARGET_DIR=/build/target-arniko cargo run -p arniko \
 //!     --features reactive,gpu --example phase5_demo
 
+use arniko::dom::DomWrite;
 use arniko::mustang::scheduler::SceneScheduler;
 use arniko::reactive::direct_mut::DirectDomMutator;
 use arniko::reactive::{
     Div, EventRouter, ReactiveText, Reactor, Signal, StaticHtml, Text, View,
     launch_reactive_configured,
 };
-use bliss_dom::DocumentMutator;
 
 fn main() {
     let scheduler = SceneScheduler::new();
 
     launch_reactive_configured(
         // ── DOM + signal setup ────────────────────────────────────────────────
-        |mutator: &mut DocumentMutator,
-         reactor: &mut Reactor,
-         router: &mut EventRouter,
-         root,
-         _rt| {
+        |mutator: &mut dyn DomWrite, reactor: &mut Reactor, router: &mut EventRouter, root, _rt| {
             let count = Signal::new(0i32);
 
             // Use DirectDomMutator to demonstrate the Phase 5 mutation API.

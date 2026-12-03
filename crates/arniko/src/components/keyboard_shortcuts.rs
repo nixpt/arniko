@@ -9,12 +9,17 @@
 //! To enable Escape-to-close, register a keydown handler at the app level:
 //!
 //! ```ignore
-//! router.on_keydown(|event| {
-//!     if event.key == "Escape" {
+//! use arniko::reactive::keyboard_types::Key;
+//!
+//! router.on_key(|event| {
+//!     if event.key == Key::Escape {
 //!         show_shortcuts.set(false);
 //!     }
 //! });
 //! ```
+//!
+//! `on_key` receives arniko's engine-neutral `KeyEvent`. The older
+//! `on_keydown` (bliss's key event) still works and is deprecated until 0.4.0.
 
 #[cfg(feature = "components")]
 use crate::components::escape_html;

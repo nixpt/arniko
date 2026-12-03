@@ -3,7 +3,7 @@ use std::hash::Hash;
 use std::marker::PhantomData;
 use std::sync::Arc;
 
-use bliss_dom::DocumentMutator;
+use crate::dom::DomWrite;
 
 use super::signal::Reactive;
 use super::view::View;
@@ -82,18 +82,18 @@ impl Drop for Scope {
 }
 
 trait Binding {
-    fn flush(&mut self, mutator: &mut DocumentMutator) -> bool;
+    fn flush(&mut self, mutator: &mut dyn DomWrite) -> bool;
 }
 
 struct ReactiveBinding<T: Clone + 'static, R: Reactive<T>> {
     source: R,
     last_version: u64,
-    patch: Box<dyn Fn(&mut DocumentMutator, &T)>,
+    patch: Box<dyn Fn(&mut dyn DomWrite, &T)>,
     _marker: PhantomData<T>,
 }
 
 impl<T: Clone + 'static, R: Reactive<T>> Binding for ReactiveBinding<T, R> {
-    fn flush(&mut self, mutator: &mut DocumentMutator) -> bool {
+    fn flush(&mut self, mutator: &mut dyn DomWrite) -> bool {
         let version = self.source.reactive_version();
         if version != self.last_version {
             self.last_version = version;
@@ -133,7 +133,7 @@ where
     T: Clone + Send + Sync + 'static,
     R: Reactive<Vec<T>>,
 {
-    fn flush(&mut self, mutator: &mut DocumentMutator) -> bool {
+    fn flush(&mut self, mutator: &mut dyn DomWrite) -> bool {
         // Always flush child reactors so nested reactive views update
         // regardless of whether the list itself changed.
         let mut any_dirty = false;
@@ -220,7 +220,7 @@ where
     K: Clone + Hash + Eq + Send + Sync + 'static,
     R: Reactive<Vec<T>>,
 {
-    fn flush(&mut self, mutator: &mut DocumentMutator) -> bool {
+    fn flush(&mut self, mutator: &mut dyn DomWrite) -> bool {
         // Always flush child reactors first so nested reactive views update
         // regardless of whether the list itself changed.
         let mut any_dirty = false;
@@ -383,7 +383,7 @@ impl Reactor {
     pub fn bind<T: Clone + 'static, R: Reactive<T>>(
         &mut self,
         source: R,
-        patch: impl Fn(&mut DocumentMutator, &T) + 'static,
+        patch: impl Fn(&mut dyn DomWrite, &T) + 'static,
     ) {
         let last_version = source.reactive_version();
         let _handle = self.next_handle;
@@ -403,7 +403,7 @@ impl Reactor {
     pub fn bind_scoped<T: Clone + 'static, R: Reactive<T>>(
         &mut self,
         source: R,
-        patch: impl Fn(&mut DocumentMutator, &T) + 'static,
+        patch: impl Fn(&mut dyn DomWrite, &T) + 'static,
     ) -> Scope {
         let last_version = source.reactive_version();
         let handle = BindingHandle(self.next_handle);
@@ -516,7 +516,7 @@ impl Reactor {
     /// patch and the GPU effect re-application.
     pub fn flush(
         &mut self,
-        mutator: &mut DocumentMutator,
+        mutator: &mut dyn DomWrite,
         scheduler: Option<&crate::mustang::SceneScheduler>,
     ) -> bool {
         let mut any_dirty = false;
