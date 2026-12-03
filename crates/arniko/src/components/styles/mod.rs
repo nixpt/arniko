@@ -8,9 +8,9 @@
 ///
 /// Include this in your HTML `<style>` tag.
 ///
-/// The first two entries are the design-token variable definitions and
-/// the light-theme overrides. Component CSS files use `var(--arniko-*)`
-/// references so themes work out of the box.
+/// The first entries are the design-token variable definitions and the
+/// theme overrides, then the base typography (`base.css`). Component CSS
+/// files use `var(--arniko-*)` references so themes work out of the box.
 pub const ARNIKO_STYLES: &str = concat!(
     include_str!("variables.css"),
     include_str!("theme_dark.css"),
@@ -18,6 +18,7 @@ pub const ARNIKO_STYLES: &str = concat!(
     include_str!("theme_frosted.css"),
     include_str!("theme_cyberpunk.css"),
     include_str!("theme_aurora.css"),
+    include_str!("base.css"),
     include_str!("button.css"),
     include_str!("card.css"),
     include_str!("input.css"),

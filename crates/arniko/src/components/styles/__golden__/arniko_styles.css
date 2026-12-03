@@ -356,6 +356,17 @@
 
   --arniko-splash-bg: #f5f3ff;
 }
+
+/* ═══════════════════════════════════════
+   Base typography
+   ═══════════════════════════════════════
+   Arniko pages are sans by default on every engine (an engine's own
+   default may be serif). Set on `html` so a page's own `body` or
+   component font-family still wins. */
+
+html {
+  font-family: ui-sans-serif, system-ui, sans-serif;
+}
 .arniko-btn {
   display: inline-flex; align-items: center; justify-content: center;
   gap: 8px; white-space: nowrap; border-radius: 8px; font-size: 14px;

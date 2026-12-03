@@ -1,0 +1,11 @@
+
+/* ═══════════════════════════════════════
+   Base typography
+   ═══════════════════════════════════════
+   Arniko pages are sans by default on every engine (an engine's own
+   default may be serif). Set on `html` so a page's own `body` or
+   component font-family still wins. */
+
+html {
+  font-family: ui-sans-serif, system-ui, sans-serif;
+}
